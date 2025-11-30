@@ -286,7 +286,8 @@ if TORCH_AVAILABLE:
             self.tokenizer.save(os.path.join(self.model_dir, "tokenizer.json"))
             print("Training finished and model saved.")
 
-        def generate(self, output_filename: str, prompt_length=1024):
+        def generate(self, output_filename: str, total_tokens=4000, temperature=0.9, top_k=40, top_p=0.9):
+            """Generates a long sequence of music using iterative generation (sliding window)."""
             tokenizer_file = os.path.join(self.model_dir, "tokenizer.json")
             if not os.path.exists(tokenizer_file):
                 print(f"Error: Tokenizer file not found at {tokenizer_file}. Please train a model first.")
@@ -303,19 +304,68 @@ if TORCH_AVAILABLE:
                 print(f"Error loading model from {self.model_dir}: {e}")
                 return
 
-            start_token = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else 0
-            input_ids = torch.tensor([[start_token]], dtype=torch.long).to(device)
+            context_length = model.config.n_positions
+            # Use a sliding window of half the context length
+            window_overlap = context_length // 2
 
-            generated_ids = model.generate(
-                input_ids, max_length=prompt_length, do_sample=True,
-                temperature=0.9, top_k=40, top_p=0.9,
-                repetition_penalty=1.1, pad_token_id=tokenizer.pad_token_id
-            )
+            start_token = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else 0
+            generated_ids = torch.tensor([[start_token]], dtype=torch.long).to(device)
             
-            generated_seq = generated_ids[0].cpu().numpy()
+            print(f"Starting iterative generation for approximately {total_tokens} tokens...")
+            pbar = tqdm(total=total_tokens, bar_format='{l_bar}{bar}| {n_fmt}/{total_fmt} [{elapsed}<{remaining}]')
+
+            # 1. Initial generation to fill the first context window
+            initial_chunk = model.generate(
+                generated_ids,
+                max_length=min(total_tokens, context_length),
+                do_sample=True,
+                temperature=temperature, top_k=top_k, top_p=top_p,
+                repetition_penalty=1.1,
+                pad_token_id=tokenizer.pad_token_id
+            )
+            generated_ids = initial_chunk
+            pbar.update(generated_ids.shape[1])
+
+            # 2. Iterative generation using a sliding window
+            while generated_ids.shape[1] < total_tokens:
+                # Take the last part of the sequence as the new prompt
+                prompt = generated_ids[:, -window_overlap:]
+                
+                # Calculate max_length for the next chunk to avoid overshooting the total_tokens
+                remaining_tokens = total_tokens - generated_ids.shape[1]
+                tokens_to_generate_in_chunk = min(context_length - window_overlap, remaining_tokens)
+                
+                if tokens_to_generate_in_chunk <= 0:
+                    break
+
+                next_chunk = model.generate(
+                    prompt,
+                    max_length=window_overlap + tokens_to_generate_in_chunk, # Generate just enough new tokens
+                    do_sample=True,
+                    temperature=temperature, top_k=top_k, top_p=top_p,
+                    repetition_penalty=1.1,
+                    pad_token_id=tokenizer.pad_token_id
+                )
+                
+                # Append only the newly generated part, excluding the overlap
+                new_tokens = next_chunk[:, window_overlap:]
+                if new_tokens.shape[1] == 0: # Break if generation stalls
+                    print("\nWarning: Generation stalled. Finishing with current tokens.")
+                    break
+                generated_ids = torch.cat([generated_ids, new_tokens], dim=1)
+                
+                pbar.update(new_tokens.shape[1])
+            
+            pbar.close()
+            print(f"\nGenerated a total of {generated_ids.shape[1]} tokens.")
+
+            # Trim to the desired length just in case of minor overshoot
+            generated_seq = generated_ids[0, :total_tokens].cpu().numpy()
+            
+            print("Converting tokens to MIDI...")
             generated_midi = tokenizer(generated_seq)
             generated_midi.dump_midi(output_filename)
-            print(f"Generated multi-track MIDI saved to: {output_filename}")
+            print(f"Generated long multi-track MIDI saved to: {output_filename}")
 
 # --- Main Execution Logic ---
 
@@ -326,7 +376,7 @@ def main():
     parser.add_argument("--midi_dir", default="./midi/", help="Directory containing MIDI files.")
     parser.add_argument("--model_dir", default="./model_output/", help="Directory to save/load transformer models.")
     parser.add_argument("--output", default="output.mid", help="Output MIDI file name.")
-    parser.add_argument("--length", type=int, default=1000, help="Length of the generated sequence (notes for markov, tokens for transformer).")
+    parser.add_argument("--length", type=int, default=4000, help="Length of the generated sequence (notes for markov, tokens for transformer).")
     parser.add_argument("--epochs", type=int, default=10, help="Number of training epochs for transformer.")
     parser.add_argument("--batch_size", type=int, default=4, help="Batch size for transformer training.")
     parser.add_argument("--lr", type=float, default=1e-4, help="Learning rate for transformer training.")
@@ -381,7 +431,8 @@ def main():
             os.makedirs(os.path.dirname(output_path), exist_ok=True)
 
         generator = TransformerGenerator(args.midi_dir, args.model_dir)
-        generator.generate(output_path, prompt_length=args.length)
+        # The 'length' argument now specifies the total number of tokens for iterative generation.
+        generator.generate(output_path, total_tokens=args.length)
 
 if __name__ == "__main__":
     main()
