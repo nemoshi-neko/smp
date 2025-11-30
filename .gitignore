@@ -11,4 +11,5 @@ wheels/
 
 # Other
 midi/
+midi_output/
 model_output/
