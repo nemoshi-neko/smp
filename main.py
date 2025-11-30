@@ -333,6 +333,9 @@ def main():
 
     args = parser.parse_args()
 
+    midi_output_dir = "./midi_output/"
+    os.makedirs(midi_output_dir, exist_ok=True)
+
     # Ensure midi directory exists
     if not os.path.exists(args.midi_dir):
         os.makedirs(args.midi_dir)
@@ -350,7 +353,7 @@ def main():
         generator.train()
         if generator.chain:
              for i in range(5):
-                output_file = f"markov_output_{i+1}.mid"
+                output_file = os.path.join(midi_output_dir, f"markov_output_{i+1}.mid")
                 print(f"--- Generating sample {i+1} ---")
                 generator.generate(output_file, length=args.length)
         else:
@@ -368,8 +371,17 @@ def main():
         if not TORCH_AVAILABLE:
             print("Error: PyTorch and Transformers are not installed. Please install them to use this feature.")
             return
+        
+        # If output is just a filename, place it in the midi_output directory
+        if not os.path.dirname(args.output):
+            output_path = os.path.join(midi_output_dir, args.output)
+        else:
+            output_path = args.output
+            # Ensure the directory exists if a full path is provided
+            os.makedirs(os.path.dirname(output_path), exist_ok=True)
+
         generator = TransformerGenerator(args.midi_dir, args.model_dir)
-        generator.generate(args.output, prompt_length=args.length)
+        generator.generate(output_path, prompt_length=args.length)
 
 if __name__ == "__main__":
     main()
